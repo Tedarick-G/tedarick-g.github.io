@@ -1383,12 +1383,183 @@ function rebuildTsoft(){
       new Map();
 }
 
+// ---- Yeni T-Soft dışa aktarma formatı (döviz fiyatlı, çok sütunlu) ----
+const TSOFT_KEEP=[
+  'Web Servis Kodu','Ürün Adı','Tedarikçi Ürün Kodu','Barkod','Stok','Aktif',
+  'KDV Dahil Fiyat','Marka','SEO Link','Para Birimi','İndirimli Fiyat','Satış Fiyatı','KDV(%)'
+];
+
+const TSOFT_ALIAS={
+  'Webservis Kodu':'Web Servis Kodu',
+  'Ad':'Ürün Adı'
+};
+
+let kurlar={USD:52,EUR:57,GBP:68,TL:1,TRY:1};
+let kurTarih='';
+
+function numTR(v){
+  v=String(v??'').trim();
+  if(!v)return null;
+  if(v.includes(',')&&v.includes('.'))v=v.replace(/\./g,'').replace(',','.');
+  else if(v.includes(','))v=v.replace(',','.');
+  const n=Number(v);
+  return Number.isFinite(n)?n:null;
+}
+
+function fmtTR(n){
+  return n==null?'':n.toFixed(2).replace('.',',');
+}
+
+// Sitedeki TL fiyat = İndirimli Fiyat (yoksa Satış Fiyatı) × (1+KDV) × kur
+function tlFiyat(r){
+  const pb=String(r['Para Birimi']||'').trim().toUpperCase();
+  if(!pb)return null;
+  const kur=kurlar[pb];
+  const base=numTR(r['İndirimli Fiyat'])||numTR(r['Satış Fiyatı']);
+  const kdv=numTR(r['KDV(%)'])??20;
+  if(!kur||!base)return null;
+  return Math.round(base*(1+kdv/100)*kur*100)/100;
+}
+
+function applyKur(rows){
+  for(const r of rows){
+    if(!('Para Birimi' in r))continue;
+    r['KDV Dahil Fiyat']=fmtTR(tlFiyat(r));
+  }
+}
+
+// Büyük CSV'den sadece istenen sütunları okur (tırnak ve satır içi yeni satırları doğru işler)
+function parseCSVPick(text,delim){
+  let i=0;
+  const n=text.length;
+  if(text.charCodeAt(0)===0xFEFF)i=1;
+
+  const readRow=keep=>{
+    const out=keep?{}:[];
+    let col=0,cell='',q=false,want=keep?keep.has(0):true;
+
+    for(;i<n;i++){
+      const ch=text[i];
+
+      if(q){
+        if(ch==='"'){
+          if(text[i+1]==='"'){if(want)cell+='"';i++;}
+          else q=false;
+        }else if(want)cell+=ch;
+        continue;
+      }
+
+      if(ch==='"'){q=true;continue;}
+
+      if(ch===delim||ch==='\n'){
+        if(want){
+          const v=cell.replace(/\r$/,'');
+          if(keep)out[keep.get(col)]=v.trim();
+          else out.push(v.trim());
+        }
+        cell='';
+        col++;
+        want=keep?keep.has(col):true;
+        if(ch==='\n'){i++;return out;}
+        continue;
+      }
+
+      if(want)cell+=ch;
+    }
+
+    if(want&&(cell||col)){
+      const v=cell.replace(/\r$/,'');
+      if(keep)out[keep.get(col)]=v.trim();
+      else out.push(v.trim());
+    }
+
+    return out;
+  };
+
+  const header=readRow(null);
+  const keep=new Map();
+
+  header.forEach((h,idx)=>{
+    const name=TSOFT_ALIAS[h]||h;
+    if(TSOFT_KEEP.includes(name)&&![...keep.values()].includes(name))
+      keep.set(idx,name);
+  });
+
+  // Yeni formatta "KDV Dahil Fiyat" döviz cinsinden; TL değeri biz hesaplıyoruz
+  const rows=[];
+
+  while(i<n){
+    const r=readRow(keep);
+    if(Object.values(r).some(v=>v!==''&&v!=null))rows.push(r);
+  }
+
+  const headers=TSOFT_KEEP.filter(h=>[...keep.values()].includes(h)||h==='KDV Dahil Fiyat');
+
+  for(const r of rows)
+    for(const h of headers)
+      if(r[h]==null)r[h]='';
+
+  return{headers,delimiter:delim,rows};
+}
+
+function parseTsoft(text){
+  const first=text.slice(0,20000).split(/\r?\n/,1)[0]||'';
+  const isNew=/(^|[;,])"?Webservis Kodu"?([;,]|$)/.test(first)||/Para Birimi/.test(first);
+
+  if(!isNew)return parseCSV(text);
+
+  const delim=
+    (first.match(/;/g)||[]).length>=(first.match(/,/g)||[]).length
+      ?';'
+      :',';
+
+  return parseCSVPick(text,delim);
+}
+
+async function loadKur(){
+  if(!storageWorker)return;
+
+  let d=null;
+
+  try{d=await storageGet('kur');}catch{}
+
+  const old=!d?.at||Date.now()-Date.parse(d.at)>12*36e5;
+
+  if(old){
+    try{
+      d=await getJSON(apiURL(storageWorker,{kur:1}));
+    }catch{}
+  }
+
+  if(d){
+    for(const k of ['USD','EUR','GBP'])
+      if(Number(d[k])>0)kurlar[k]=Number(d[k]);
+
+    kurTarih=d.at?fmtFull(d.at):'';
+  }
+
+  $('tsoft-btn').title=
+    `Kur: USD ${kurlar.USD} · EUR ${kurlar.EUR} · GBP ${kurlar.GBP}${kurTarih?' · '+kurTarih:''}`;
+}
+
 async function loadTsoft(
   text,
   skipStore=false,
   date=''
 ){
-  const p=parseCSV(text);
+  const p=parseTsoft(text);
+
+  if(p.headers.includes('Para Birimi')){
+    applyKur(p.rows);
+
+    // Kaydedilecek metin: sadece gereken sütunlar (büyük dosyayı küçültür)
+    text=[
+      p.headers.map(h=>csvCell(h,';')).join(';'),
+      ...p.rows.map(r=>p.headers.map(h=>csvCell(r[h]??'',';')).join(';'))
+    ].join('\r\n');
+
+    p.delimiter=';';
+  }
 
   {
     const seen=new Set();
@@ -1432,6 +1603,20 @@ async function loadTsoft(
         date
       }
     );
+
+    // Yeni veriyle kuru sitedeki fiyatlardan yeniden hesaplat
+    if(p.headers.includes('Para Birimi')&&storageWorker){
+      getJSON(apiURL(storageWorker,{kur:1}))
+        .then(d=>{
+          let ch=false;
+          for(const k of ['USD','EUR','GBP'])
+            if(Number(d?.[k])>0&&Number(d[k])!==kurlar[k]){kurlar[k]=Number(d[k]);ch=true;}
+          if(d?.at)kurTarih=fmtFull(d.at);
+          $('tsoft-btn').title=`Kur: USD ${kurlar.USD} · EUR ${kurlar.EUR} · GBP ${kurlar.GBP}${kurTarih?' · '+kurTarih:''}`;
+          if(ch&&tsoftData){applyKur(tsoftData.rows);rebuildTsoft();if(activeSupplier)renderCurrent();}
+        })
+        .catch(()=>{});
+    }
   }
 
   $('tsoft-btn').textContent=
@@ -3563,6 +3748,8 @@ async function init(){
     renderBrands();
 
     brandSearchBox().focus();
+
+    await loadKur();
 
     await loadGlobalData();
 
