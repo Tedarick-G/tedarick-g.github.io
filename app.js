@@ -3763,4 +3763,72 @@ async function init(){
   }
 }
 
+
+// ---- T-Soft stok güncelleme CSV'si: sadece stoğu değişmesi gereken ürünler ----
+async function buildStockUpdateCSV(){
+  if(!tsoftData){setStatus('önce T-Soft verisini yükleyin');return;}
+  if(!aideData){setStatus('önce Aide verisini yükleyin');return;}
+
+  const out=new Map();
+  const sids=[...selectedSuppliers].filter(id=>supplierConfigs.get(id)?.ready);
+
+  for(const sid of sids){
+    const cfg=supplierConfigs.get(sid);
+    const brands=await loadBrands(sid);
+
+    for(let x=0;x<brands.length;x++){
+      const b=brands[x];
+      setStatus(`stok CSV hazırlanıyor · ${cfg.name} ${x+1}/${brands.length} · ${b.name}`);
+
+      const data=await getBrandDataForExport(sid,b);
+      if(!data?.urunler?.length)continue;
+
+      await loadSisters(sid,b.slug);
+
+      const products=data.urunler.filter(realProduct);
+      const brandName=products.find(p=>p.marka_adi)?.marka_adi||b.name;
+      const view=computeView(products,cfg,brandName,sid,b.slug);
+
+      const add=(u,ts)=>{
+        if(!ts)return;
+        const k=String(ts['Web Servis Kodu']||'').trim();
+        if(!k||out.has(k))return;
+        const info=stockInfo(u,ts,aideStok(ts,cfg),cfg);
+        if(!info||!info.d)return;
+        const yeni=info.d>0?info.min:info.max;
+        const eski=parseInt(String(ts.Stok??'').trim(),10)||0;
+        if(yeni===eski)return;
+        out.set(k,yeni);
+      };
+
+      products.forEach((u,i)=>add(u,view.matches[i]));
+      view.tsoftOnly.forEach(ts=>add(null,ts));
+    }
+  }
+
+  if(!out.size){setStatus('güncellenecek stok yok');return;}
+
+  const text=[
+    'Webservis Kodu;Stok',
+    ...[...out].map(([k,v])=>`${csvCell(k,';')};${v}`)
+  ].join('\r\n');
+
+  const d=new Date(),z=n=>String(n).padStart(2,'0');
+  downloadCSVText(text,`tsoft-stok-guncelleme-${d.getFullYear()}${z(d.getMonth()+1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.csv`);
+
+  setStatus(`stok CSV hazır · ${out.size} ürün güncellenecek`);
+}
+
+(function(){
+  const di=$('data-inputs');
+  if(!di||$('stock-update-btn'))return;
+  const b=document.createElement('button');
+  b.id='stock-update-btn';
+  b.textContent='Stok CSV';
+  b.title='Sadece stoğu güncellenecek ürünleri (Webservis Kodu;Stok) T-Soft içe aktarma için indirir';
+  b.onclick=()=>buildStockUpdateCSV().catch(e=>setStatus('stok CSV hatası: '+e.message));
+  const save=$('save-table-btn');
+  save?di.insertBefore(b,save):di.appendChild(b);
+})();
+
 init();
