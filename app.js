@@ -863,19 +863,37 @@ async function refreshBrand(sid,b,data){
 
   bar('brand-bar',0);
 
+  const failed=[];
+
   for(let i=0;i<total;i++){
     setStatus(
-      `güncelleniyor ${i+1}/${total}`
+      `güncelleniyor ${i+1}/${total}${failed.length?` · ${failed.length} hata`:''}`
     );
 
     try{
-      const res=await sourceGet(
-        sid,
-        {
-          u:arr[i].urun_linki,
-          fields:(c.fields||[]).join(',')
+      // Worker'ın işlemci sınırına takılmamak için sadece bu varyantı iste; hata olursa 2 kez daha dene
+      let res=null,lastErr=null;
+
+      for(let a=0;a<3&&!res;a++){
+        try{
+          res=await sourceGet(
+            sid,
+            {
+              u:arr[i].urun_linki,
+              varyant:arr[i].varyant_adi||undefined,
+              fields:(c.fields||[]).join(',')
+            }
+          );
+        }catch(e){
+          lastErr=e;
+          await sleep(1500*(a+1));
         }
-      );
+      }
+
+      if(!res){
+        failed.push(arr[i]);
+        throw lastErr||new Error('yanıt yok');
+      }
 
       const rs=Array.isArray(res)
         ?res
@@ -987,8 +1005,11 @@ async function refreshBrand(sid,b,data){
     );
 
     setStatus(
-      'güncellendi — KV kaydedildi'
+      `güncellendi — KV kaydedildi${failed.length?` · ${failed.length} ürün güncellenemedi (eski bilgisi duruyor)`:''}`
     );
+
+    if(failed.length)
+      console.warn('Güncellenemeyen ürünler:',failed.map(u=>`${u.urun_adi}${u.varyant_adi?' · '+u.varyant_adi:''}`));
   }
 
   bar('brand-bar',100);
@@ -3770,7 +3791,8 @@ async function buildStockUpdateCSV(){
   if(!aideData){setStatus('önce Aide verisini yükleyin');return;}
 
   const out=new Map();
-  const sids=[...selectedSuppliers].filter(id=>supplierConfigs.get(id)?.ready);
+  // Şimdilik sadece Compel ürünleri güncellenir
+  const sids=['compel'].filter(id=>supplierConfigs.get(id)?.ready);
 
   for(const sid of sids){
     const cfg=supplierConfigs.get(sid);
