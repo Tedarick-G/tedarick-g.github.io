@@ -439,6 +439,7 @@ function renderBrands(){
     const c=supplierConfigs.get(s.id);
 
     for(const b of supplierBrands.get(s.id)||[]){
+      if(isMergedChild(s.id,b.slug))continue;
       const key=`${s.id}:${b.slug}`;
       const btn=document.createElement('button');
 
@@ -848,7 +849,7 @@ function findReturnedMatch(old,rows){
   );
 }
 
-async function refreshBrand(sid,b,data){
+async function refreshBrand(sid,b,data,silent=false){
   const c=supplierConfigs.get(sid);
 
   data={
@@ -1074,12 +1075,35 @@ function showNotice(sid,b,newRows,json){
 }
 
 async function refreshSelectedBrands(){
-  const keys=[...selectedBrands];
+  let keys=[...selectedBrands];
 
   if(!keys.length){
     setStatus('marka seçilmedi');
     return;
   }
+
+  // Tarama sırası: tedarikçi stoğu en çok olan markadan en aza
+  setStatus('markalar stoğa göre sıralanıyor...');
+
+  const stockOf=new Map();
+
+  for(const k of keys){
+    const [sid,...rest]=k.split(':');
+    const b=(supplierBrands.get(sid)||[]).find(x=>x.slug===rest.join(':'));
+    let sum=-1;
+
+    if(b){
+      try{
+        const d=await getBrandDataForExport(sid,b);
+        if(d?.urunler)
+          sum=d.urunler.reduce((t,u)=>t+Math.max(0,Number(u.stok)||0),0);
+      }catch{}
+    }
+
+    stockOf.set(k,sum);
+  }
+
+  keys=keys.sort((a,b)=>stockOf.get(b)-stockOf.get(a));
 
   multiRunning=true;
 
@@ -1129,6 +1153,9 @@ async function refreshSelectedBrands(){
         keys[i],
         d
       );
+
+      await refreshChildren(sid,b.slug);
+      if(activeSupplier===sid&&activeBrand?.slug===b.slug)renderCurrent();
 
       $('multi-log').insertAdjacentHTML(
         'beforeend',
@@ -1186,6 +1213,9 @@ $('btn-refresh').onclick=async()=>{
           JSON.stringify(d)
         )
       );
+
+      await refreshChildren(activeSupplier,activeBrand.slug);
+      renderCurrent();
     }else{
       await initBrand(
         activeSupplier,
@@ -2375,10 +2405,50 @@ function sisterProducts(sid,slug){
     const d=brandData.get(keyOf(sid,sl));
 
     if(d?.urunler)
-      out.push(...d.urunler.filter(realProduct));
+      out.push(...ownProducts(sid,sl,d));
   }
 
   return out;
+}
+
+// Birleştirilen alt markalar (ör. RØDE X → RØDE): butonu gizlenir, ürünleri ana markada en üstte görünür
+function isMergedChild(sid,slug){
+  return Object.values(SISTER_BRANDS[sid]||{}).some(arr=>arr.includes(slug));
+}
+
+function brandNameOf(sid,slug){
+  return (supplierBrands.get(sid)||[]).find(x=>x.slug===slug)?.name||slug;
+}
+
+// Markanın ürünleri: sadece o markaya ait olanlar (Compel'in marka sayfasına yanlış düşen başka marka ürünleri çıkarılır)
+function ownProducts(sid,slug,data){
+  const name=brandNameOf(sid,slug);
+  return (data?.urunler||[])
+    .filter(realProduct)
+    .filter(u=>!u.marka_adi||brandEq(u.marka_adi,name));
+}
+
+function brandProducts(sid,slug,data){
+  const top=[];
+
+  for(const sl of SISTER_BRANDS[sid]?.[slug]||[]){
+    const d=brandData.get(keyOf(sid,sl));
+    if(d?.urunler)top.push(...ownProducts(sid,sl,d));
+  }
+
+  return [...top,...ownProducts(sid,slug,data)];
+}
+
+async function refreshChildren(sid,slug){
+  for(const sl of SISTER_BRANDS[sid]?.[slug]||[]){
+    const cb=(supplierBrands.get(sid)||[]).find(x=>x.slug===sl);
+    const d=brandData.get(keyOf(sid,sl));
+    if(!cb||!d)continue;
+    try{
+      const nd=await refreshBrand(sid,cb,JSON.parse(JSON.stringify(d)),true);
+      if(nd)brandData.set(keyOf(sid,sl),nd);
+    }catch(e){console.warn('alt marka',sl,e.message);}
+  }
 }
 
 async function loadSisters(sid,slug){
@@ -2643,12 +2713,9 @@ function renderCurrent(){
   renderColumns(cfg);
 
   const products=
-    (data?.urunler||[]).filter(realProduct);
+    brandProducts(activeSupplier,activeBrand.slug,data);
 
   const brandName=
-    products.find(
-      x=>x.marka_adi
-    )?.marka_adi||
     activeBrand.name;
 
   const view=
@@ -3470,12 +3537,9 @@ async function downloadSelectedCSV(){
     await loadSisters(sid,b.slug);
 
     const products=
-      data.urunler.filter(realProduct);
+      brandProducts(sid,b.slug,data);
 
     const brandName=
-      products.find(
-        x=>x.marka_adi
-      )?.marka_adi||
       b.name;
 
     const vis=
@@ -3800,6 +3864,7 @@ async function buildStockUpdateCSV(){
 
     for(let x=0;x<brands.length;x++){
       const b=brands[x];
+      if(isMergedChild(sid,b.slug))continue;
       setStatus(`stok CSV hazırlanıyor · ${cfg.name} ${x+1}/${brands.length} · ${b.name}`);
 
       const data=await getBrandDataForExport(sid,b);
@@ -3807,8 +3872,8 @@ async function buildStockUpdateCSV(){
 
       await loadSisters(sid,b.slug);
 
-      const products=data.urunler.filter(realProduct);
-      const brandName=products.find(p=>p.marka_adi)?.marka_adi||b.name;
+      const products=brandProducts(sid,b.slug,data);
+      const brandName=b.name;
       const view=computeView(products,cfg,brandName,sid,b.slug);
 
       const add=(u,ts)=>{
