@@ -432,6 +432,12 @@ async function ensureSelectedBrandsLoaded(){
 // Marka butonları tedarikçi stoğuna göre (çoktan aza) sıralanır
 const brandStock=new Map();
 
+// Son bilinen sıra hemen uygulansın diye tarayıcıda saklanır
+try{
+  for(const [k,v] of Object.entries(JSON.parse(localStorage.getItem('brandStock')||'{}')))
+    brandStock.set(k,v);
+}catch{}
+
 function stockSum(sid,slug,data){
   return brandProducts(sid,slug,data).reduce((t,u)=>t+Math.max(0,Number(u.stok)||0),0);
 }
@@ -441,7 +447,7 @@ async function loadBrandStocks(){
     for(const b of supplierBrands.get(sid)||[]){
       try{
         const d=await getBrandDataForExport(sid,b);
-        if(d?.urunler)brandStock.set(`${sid}:${b.slug}`,-1);
+        void d;
       }catch{}
     }
     for(const b of supplierBrands.get(sid)||[]){
@@ -450,6 +456,9 @@ async function loadBrandStocks(){
       if(d?.urunler)brandStock.set(`${sid}:${b.slug}`,stockSum(sid,b.slug,d));
     }
   }
+
+  try{localStorage.setItem('brandStock',JSON.stringify(Object.fromEntries(brandStock)));}catch{}
+
   renderBrands();
 }
 
