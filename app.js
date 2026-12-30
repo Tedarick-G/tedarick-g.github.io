@@ -429,6 +429,30 @@ async function ensureSelectedBrandsLoaded(){
   );
 }
 
+// Marka butonları tedarikçi stoğuna göre (çoktan aza) sıralanır
+const brandStock=new Map();
+
+function stockSum(sid,slug,data){
+  return brandProducts(sid,slug,data).reduce((t,u)=>t+Math.max(0,Number(u.stok)||0),0);
+}
+
+async function loadBrandStocks(){
+  for(const sid of selectedSuppliers){
+    for(const b of supplierBrands.get(sid)||[]){
+      try{
+        const d=await getBrandDataForExport(sid,b);
+        if(d?.urunler)brandStock.set(`${sid}:${b.slug}`,-1);
+      }catch{}
+    }
+    for(const b of supplierBrands.get(sid)||[]){
+      await loadSisters(sid,b.slug);
+      const d=brandData.get(keyOf(sid,b.slug));
+      if(d?.urunler)brandStock.set(`${sid}:${b.slug}`,stockSum(sid,b.slug,d));
+    }
+  }
+  renderBrands();
+}
+
 function renderBrands(){
   brandList.innerHTML='';
 
@@ -438,7 +462,12 @@ function renderBrands(){
 
     const c=supplierConfigs.get(s.id);
 
-    for(const b of supplierBrands.get(s.id)||[]){
+    const list=[...(supplierBrands.get(s.id)||[])];
+
+    if(brandStock.size)
+      list.sort((x,y)=>(brandStock.get(`${s.id}:${y.slug}`)??-1)-(brandStock.get(`${s.id}:${x.slug}`)??-1));
+
+    for(const b of list){
       if(isMergedChild(s.id,b.slug))continue;
       const key=`${s.id}:${b.slug}`;
       const btn=document.createElement('button');
@@ -482,6 +511,8 @@ function renderBrands(){
           setStatus(
             `${selectedBrands.size} marka seçildi`
           );
+
+          updateSaveBtn();
         }else{
           openBrand(
             s.id,
@@ -634,6 +665,8 @@ function clearActive(){
   activeSupplier=null;
   activeBrand=null;
 
+  updateSaveBtn();
+
   toolbar.classList.add('hidden');
   tableWrap.classList.add('hidden');
 
@@ -660,6 +693,8 @@ async function openBrand(sid,b,btn){
 
   activeSupplier=sid;
   activeBrand=b;
+
+  updateSaveBtn();
 
   toolbar.classList.remove('hidden');
   tableWrap.classList.remove('hidden');
@@ -1229,6 +1264,15 @@ $('btn-refresh').onclick=async()=>{
   }
 };
 
+function updateSaveBtn(){
+  const b=$('save-table-btn');
+  if(!b)return;
+  b.style.display=
+    activeBrand||(multiMode&&selectedBrands.size)
+      ?''
+      :'none';
+}
+
 function updateAllButton(){
   $('mode-btn').textContent=
     multiMode
@@ -1239,6 +1283,8 @@ function updateAllButton(){
     'active',
     multiMode
   );
+
+  updateSaveBtn();
 }
 
 $('btn-select').onclick=()=>{
@@ -1277,6 +1323,8 @@ $('mode-btn').onclick=()=>{
     setStatus(
       `${selectedBrands.size} marka seçildi`
     );
+
+    updateSaveBtn();
 
     return;
   }
@@ -3833,6 +3881,8 @@ async function init(){
     renderBrands();
 
     brandSearchBox().focus();
+
+    loadBrandStocks().catch(()=>{});
 
     await loadKur();
 
