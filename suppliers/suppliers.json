@@ -1,6 +1,6 @@
 {
   "storageWorker": "https://compelkv.tvkapora.workers.dev/",
-  "defaultSelected": ["compel", "akalin"],
+  "defaultSelected": ["compel"],
   "suppliers": [
     {
       "id": "compel",
